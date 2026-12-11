@@ -4,6 +4,10 @@ OpenAI Advertiser API: GET /v1/ad_account/insights (aggregation_level=ad, daily)
 문서: https://developers.openai.com/ads/api-reference/insights
 
 키는 광고계정 단위(ads.openai.com → 설정 → API 키)라 계정 ID는 따로 필요 없다.
+계정이 여러 개면 키도 계정마다 따로 넣는다 (계정별로 차례로 조회해 합친다):
+  OPENAI_ADS_API_KEY     : 다우오피스 계정
+  OPENAI_ADS_API_KEY_HR  : 다우오피스HR 계정 (2026-12 분리, 프로필이 HR 로 나오게)
+브랜드(DO/HR)는 계정이 아니라 매체 INDEX 의 캠페인명으로 정해진다.
 날짜는 Asia/Seoul 기준으로 받아 GA 날짜와 맞춘다.
 
 GA 결합: 광고 링크(ad.link)의 utm_content 를 결합값(joinContent)으로 넘긴다.
@@ -32,8 +36,19 @@ _FIELDS = [
 ]
 
 
+# (secrets 키 이름, 로그용 계정 이름)
+_ACCOUNT_KEYS = [
+    ("OPENAI_ADS_API_KEY", "다우오피스"),
+    ("OPENAI_ADS_API_KEY_HR", "다우오피스HR"),
+]
+
+
+def _accounts(secrets):
+    return [(secrets[k], name) for k, name in _ACCOUNT_KEYS if secrets.get(k)]
+
+
 def is_configured(secrets):
-    return bool(secrets.get("OPENAI_ADS_API_KEY"))
+    return bool(_accounts(secrets))
 
 
 def _pick(item, *keys):
@@ -61,7 +76,15 @@ def get_openai_rows(since, until, secrets, logs=None):
         logs.append("⚠️ [ChatGPT] 자격증명 없음 — 건너뜀")
         return [], logs
 
-    headers = {"Authorization": f"Bearer {secrets['OPENAI_ADS_API_KEY']}"}
+    records = []
+    for api_key, acct_name in _accounts(secrets):
+        recs, logs = _get_account_rows(since, until, api_key, acct_name, logs)
+        records.extend(recs)
+    return records, logs
+
+
+def _get_account_rows(since, until, api_key, acct_name, logs):
+    headers = {"Authorization": f"Bearer {api_key}"}
     url = f"{_API_BASE}/ad_account/insights"
     base_params = [
         ("aggregation_level", "ad"),
@@ -79,7 +102,7 @@ def get_openai_rows(since, until, secrets, logs=None):
             params = base_params + ([("after", after)] if after else [])
             r = requests.get(url, headers=headers, params=params, timeout=60)
             if r.status_code != 200:
-                logs.append(f"❌ [ChatGPT] API 실패 status={r.status_code} body={r.text[:300]}")
+                logs.append(f"❌ [ChatGPT {acct_name}] API 실패 status={r.status_code} body={r.text[:300]}")
                 break
             j = r.json()
             for item in j.get("data", []):
@@ -103,9 +126,9 @@ def get_openai_rows(since, until, secrets, logs=None):
             if not j.get("has_more") or not j.get("last_id"):
                 break
             after = j["last_id"]
-        logs.append(f"[ChatGPT] 완료 rows={len(records)}")
+        logs.append(f"[ChatGPT {acct_name}] 완료 rows={len(records)}")
         if no_utm:
-            logs.append(f"⚠️ [ChatGPT] 링크에 utm_content 없는 행 {no_utm}개 — 광고이름으로 GA 결합 시도")
+            logs.append(f"⚠️ [ChatGPT {acct_name}] 링크에 utm_content 없는 행 {no_utm}개 — 광고이름으로 GA 결합 시도")
     except Exception as e:
-        logs.append(f"❌ [ChatGPT] 오류: {e}")
+        logs.append(f"❌ [ChatGPT {acct_name}] 오류: {e}")
     return records, logs
